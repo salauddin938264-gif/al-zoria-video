@@ -1,0 +1,408 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#04070D" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <title>AL ZORIA AI VIDEO REMAKER</title>
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="icon" type="image/png" href="./icons/icon-192.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700&family=Noto+Sans+Devanagari:wght@400;600;700&family=Playfair+Display:wght@700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Newsroom Masthead -->
+    <header class="masthead">
+      <div class="masthead-brand">
+        <div class="gold-bar"></div>
+        <div>
+          <h1 class="brand-title">AL ZORIA</h1>
+          <p class="brand-subtitle">AI VIDEO REMAKER • INTERNATIONAL DESK</p>
+        </div>
+      </div>
+
+      <div class="masthead-actions">
+        <button id="installPwaBtn" class="btn-install hidden" type="button" aria-label="Install Al Zoria app">
+          + Install App
+        </button>
+        <button id="proxyConfigBtn" class="btn-icon-pill" type="button" title="Configure free Gemini proxy URL">
+          ⚙ AI Desk
+        </button>
+        <div id="statusBadge" class="status-badge">
+          <span class="status-dot"></span>
+          <span id="statusBadgeText">STUDIO</span>
+        </div>
+      </div>
+    </header>
+
+    <!-- Proxy Configuration Drawer -->
+    <section id="proxyModal" class="modal-backdrop hidden" aria-hidden="true">
+      <div class="modal-card">
+        <h2>Free Gemini Proxy Settings</h2>
+        <p class="muted">
+          Enter your free Cloudflare Worker proxy URL to analyze videos and generate Hindi news scripts on the Gemini free tier without exposing an API key.
+        </p>
+        <label class="field-label" for="workerUrlInput">Cloudflare Worker Endpoint URL</label>
+        <input id="workerUrlInput" class="text-input mono" type="url" placeholder="https://al-zoria-proxy.yourname.workers.dev" />
+        <div class="btn-row">
+          <button id="saveProxyBtn" class="btn-gold" type="button">Save Endpoint</button>
+          <button id="closeProxyBtn" class="btn-outline" type="button">Close</button>
+        </div>
+      </div>
+    </section>
+
+    <div class="workspace-frame">
+      <!-- Desktop / Tablet Side Rail -->
+      <aside class="side-rail" aria-label="Studio Navigation">
+        <button class="nav-btn active" data-step="ingest" type="button">1. Upload</button>
+        <button class="nav-btn" data-step="script" type="button">2. Hindi AI</button>
+        <button class="nav-btn" data-step="media" type="button">3. Captions</button>
+        <button class="nav-btn" data-step="music" type="button">4. Music</button>
+        <button class="nav-btn" data-step="export" type="button">5. Export</button>
+      </aside>
+
+      <!-- Main Studio Content -->
+      <main class="main-content">
+        <!-- Toast Banner -->
+        <div id="toastBanner" class="toast-banner hidden" role="status"></div>
+
+        <!-- STEP 1: UPLOAD & STORY -->
+        <section id="step-ingest" class="step-panel active">
+          <div class="hero-card">
+            <img src="./assets/newsroom-hero.jpg" alt="Al Zoria International Newsroom Studio" class="hero-img" />
+            <div class="hero-scrim"></div>
+            <div class="hero-copy">
+              <span class="badge-gold">FREE-TIER CHROME PWA</span>
+              <h2>Transform Video Into Original Hindi Broadcasts</h2>
+              <p>Upload from phone gallery • AI story &amp; Hindi script • Voiceover &amp; subtitles • Export video</p>
+            </div>
+          </div>
+
+          <div class="integrity-banner">
+            <span class="integrity-icon">🛡</span>
+            <div>
+              <strong>Editorial &amp; Copyright Integrity</strong>
+              <p>Al Zoria generates original Hindi reporting, commentary, and subtitles. Editing or re-voicing does not remove copyright—only upload and export footage or images you own or have licensed permission to broadcast.</p>
+            </div>
+          </div>
+
+          <div class="news-card">
+            <div class="card-header">
+              <div>
+                <h3>1. Upload Source Video</h3>
+                <p class="muted">Select MP4, MOV, WebM, or MKV directly from your Android phone</p>
+              </div>
+              <span class="format-pill">MP4 • MOV • WEBM • MKV</span>
+            </div>
+
+            <div class="btn-row">
+              <label class="btn-gold file-label" for="galleryVideoInput">
+                <span>🎬 Phone Gallery</span>
+                <input
+                  id="galleryVideoInput"
+                  type="file"
+                  accept="video/*"
+                  class="sr-only-input"
+                />
+              </label>
+
+              <label class="btn-outline file-label" for="filesVideoInput">
+                <span>📁 Files</span>
+                <input
+                  id="filesVideoInput"
+                  type="file"
+                  accept="video/*,.mp4,.mov,.webm,.mkv"
+                  class="sr-only-input"
+                />
+              </label>
+            </div>
+
+            <!-- Upload & Keyframe Progress -->
+            <div id="uploadProgressBox" class="progress-box hidden">
+              <div class="progress-head">
+                <span id="uploadProgressLabel">Reading video…</span>
+                <span id="uploadProgressPct" class="mono gold-text">0%</span>
+              </div>
+              <div class="progress-track">
+                <div id="uploadProgressFill" class="progress-fill" style="width: 0%"></div>
+              </div>
+              <p id="uploadBytesLabel" class="mono muted small"></p>
+            </div>
+
+            <div id="uploadErrorBox" class="error-box hidden"></div>
+
+            <!-- Selected Video Card -->
+            <div id="selectedVideoCard" class="selected-video-card hidden">
+              <div class="thumb-wrap">
+                <video id="sourcePreviewVideo" class="thumb-video" playsinline muted preload="metadata"></video>
+                <img id="sourceThumbnailImg" class="thumb-img hidden" alt="Selected video thumbnail" />
+                <span id="videoFormatBadge" class="thumb-badge-top">MP4</span>
+                <span id="videoDurationBadge" class="thumb-badge-bottom mono">00:00</span>
+              </div>
+              <h4 id="selectedVideoName" class="video-title">video.mp4</h4>
+              <div class="meta-row">
+                <span id="selectedVideoSpecs" class="mono muted small">1280×720 • 0.0 MB</span>
+                <span class="ready-pill">● Ready for AI</span>
+              </div>
+              <p class="muted small label-gap">AI Story Keyframes (<span id="keyframeCount">0</span>)</p>
+              <div id="keyframesStrip" class="keyframes-strip"></div>
+            </div>
+          </div>
+
+          <div class="news-card">
+            <div class="card-header">
+              <div>
+                <h3>2. AI Story Understanding &amp; Hindi Desk</h3>
+                <p class="muted">Gemini analyzes your video keyframes to draft an original Hindi broadcast report</p>
+              </div>
+            </div>
+
+            <label class="field-label">Broadcast Format</label>
+            <div id="broadcastStyleChips" class="chip-grid">
+              <button class="studio-chip active" data-style="BREAKING" type="button">Breaking Bulletin</button>
+              <button class="studio-chip" data-style="INVESTIGATIVE" type="button">Special Report</button>
+              <button class="studio-chip" data-style="GLOBAL_ECONOMY" type="button">Global Desk</button>
+              <button class="studio-chip" data-style="TECH_SCIENCE" type="button">Tech &amp; Future</button>
+            </div>
+
+            <label class="field-label label-gap" for="userAngleInput">Editorial Context / Location / Angle (Optional)</label>
+            <textarea id="userAngleInput" class="text-input" rows="2" placeholder="e.g. Heavy monsoon traffic update in Mumbai"></textarea>
+
+            <button id="analyzeVideoBtn" class="btn-gold full-width" type="button" disabled>
+              ✨ Analyze Story &amp; Generate Hindi Script
+            </button>
+            <div id="aiErrorBox" class="error-box hidden"></div>
+          </div>
+
+          <div id="storyAnalysisCard" class="news-card hidden">
+            <div class="card-header">
+              <div>
+                <h3>AI Story Understanding</h3>
+                <p class="muted">Scene-by-scene visual breakdown &amp; Hindi news summary</p>
+              </div>
+              <span id="storyCategoryTag" class="badge-gold">GLOBAL DESK</span>
+            </div>
+            <p id="storySummaryEn" class="story-en"></p>
+            <div id="storySummaryHi" class="story-hi hindi-text"></div>
+            <div id="sceneBeatsList" class="beats-list"></div>
+            <button id="toScriptBtn" class="btn-gold full-width" type="button">
+              Continue to Hindi Script &amp; Voiceover →
+            </button>
+          </div>
+        </section>
+
+        <!-- STEP 2: HINDI SCRIPT & VOICEOVER -->
+        <section id="step-script" class="step-panel">
+          <div class="news-card">
+            <h3>Broadcast Graphics &amp; Chyron</h3>
+            <label class="field-label" for="categoryTagInput">Desk Tag</label>
+            <input id="categoryTagInput" class="text-input mono" type="text" value="GLOBAL DESK" />
+
+            <label class="field-label label-gap" for="headlineHindiInput">Hindi Breaking Headline (मुख्य समाचार)</label>
+            <input id="headlineHindiInput" class="text-input hindi-text" type="text" placeholder="ताज़ा अंतरराष्ट्रीय समाचार" />
+
+            <label class="field-label label-gap" for="tickerHindiInput">Lower-Third Ticker (ब्रेकिंग पट्टी)</label>
+            <input id="tickerHindiInput" class="text-input hindi-text" type="text" placeholder="अल ज़ोरिया न्यूज़ डेस्क • ताज़ा अपडेट" />
+          </div>
+
+          <div class="news-card">
+            <div class="card-header">
+              <div>
+                <h3>Original Hindi News Script</h3>
+                <p class="muted">Edit any sentence or regenerate via the free Gemini proxy</p>
+              </div>
+              <span id="scriptWordCount" class="mono gold-text small">0 words</span>
+            </div>
+            <textarea id="scriptHindiEditor" class="text-input hindi-text" rows="7" placeholder="यहाँ आपका हिंदी न्यूज़ स्क्रिप्ट दिखाई देगा…"></textarea>
+            <button id="regenerateScriptBtn" class="btn-outline full-width label-gap" type="button">
+              ↻ Generate Fresh Hindi Script
+            </button>
+          </div>
+
+          <div class="news-card">
+            <h3>Hindi AI Voiceover (Web Speech)</h3>
+            <p class="muted">Uses Android Chrome's built-in Hindi (`hi-IN`) speech synthesis</p>
+            <div id="voicePresetChips" class="chip-grid label-gap">
+              <button class="studio-chip active" data-voice="PRIME" type="button">Prime Anchor</button>
+              <button class="studio-chip" data-voice="FAST" type="button">Breaking Fast</button>
+              <button class="studio-chip" data-voice="CALM" type="button">Documentary Calm</button>
+            </div>
+            <div class="btn-row label-gap">
+              <button id="previewVoiceBtn" class="btn-gold" type="button">🎙 Preview Hindi Voice</button>
+              <button id="stopVoiceBtn" class="btn-outline" type="button">⏹ Stop</button>
+            </div>
+            <p id="voiceStatusText" class="muted small label-gap">Ready to preview in Hindi (hi-IN).</p>
+          </div>
+
+          <button id="toMediaBtn" class="btn-gold full-width" type="button">
+            Continue to Subtitles &amp; Licensed Clips →
+          </button>
+        </section>
+
+        <!-- STEP 3: SUBTITLES & LICENSED CLIPS -->
+        <section id="step-media" class="step-panel">
+          <div class="news-card">
+            <div class="card-header">
+              <div>
+                <h3>Automatic Hindi Subtitles</h3>
+                <p class="muted">Rendered cleanly over your exported broadcast</p>
+              </div>
+              <label class="toggle-switch">
+                <input id="subtitlesEnabledToggle" type="checkbox" checked />
+                <span>Enabled</span>
+              </label>
+            </div>
+
+            <div id="subtitleStyleChips" class="chip-grid">
+              <button class="studio-chip active" data-substyle="NEWSROOM_GOLD" type="button">Newsroom Gold</button>
+              <button class="studio-chip" data-substyle="CLASSIC" type="button">Classic Broadcast</button>
+              <button class="studio-chip" data-substyle="MINIMAL" type="button">Minimal Studio</button>
+            </div>
+
+            <div class="btn-row label-gap">
+              <button id="syncSubtitlesBtn" class="btn-outline" type="button">🪄 Sync from Script</button>
+              <button id="addSubtitleCueBtn" class="btn-outline" type="button">+ Add Line</button>
+            </div>
+
+            <div id="subtitleCuesList" class="cues-list"></div>
+          </div>
+
+          <div class="news-card">
+            <h3>Licensed Footage &amp; Images</h3>
+            <p class="muted">Add your own licensed photos and B-roll clips from phone storage</p>
+            <div class="btn-row">
+              <label class="btn-gold file-label" for="licensedImagesInput">
+                <span>🖼 Add Photos</span>
+                <input id="licensedImagesInput" type="file" accept="image/*" multiple class="sr-only-input" />
+              </label>
+              <label class="btn-outline file-label" for="licensedVideosInput">
+                <span>🎞 Add Clips</span>
+                <input id="licensedVideosInput" type="file" accept="video/*" multiple class="sr-only-input" />
+              </label>
+            </div>
+            <div id="timelineAssetsList" class="assets-list"></div>
+          </div>
+
+          <button id="toMusicBtn" class="btn-gold full-width" type="button">
+            Continue to Background Music Mix →
+          </button>
+        </section>
+
+        <!-- STEP 4: MUSIC MIX -->
+        <section id="step-music" class="step-panel">
+          <div class="news-card">
+            <h3>Newsroom Background Music</h3>
+            <p class="muted">Royalty-free Web Audio broadcast beds or your own licensed audio</p>
+
+            <label class="btn-outline file-label full-width" for="customMusicInput">
+              <span>🎵 Import Custom Licensed Audio (MP3 / WAV)</span>
+              <input id="customMusicInput" type="file" accept="audio/*" class="sr-only-input" />
+            </label>
+
+            <div id="musicPresetsList" class="music-list"></div>
+          </div>
+
+          <div class="news-card">
+            <h3>Broadcast Audio Mix</h3>
+            <div class="toggle-row">
+              <div>
+                <strong>Mute Original Video Audio</strong>
+                <p class="muted small">Recommended when adding new Hindi commentary</p>
+              </div>
+              <input id="muteOriginalToggle" type="checkbox" checked />
+            </div>
+
+            <label class="field-label label-gap" for="musicVolumeSlider">
+              Background Music Level: <span id="musicVolumePct" class="mono gold-text">22%</span>
+            </label>
+            <input id="musicVolumeSlider" class="range-slider" type="range" min="0" max="80" value="22" />
+          </div>
+
+          <button id="toExportBtn" class="btn-gold full-width" type="button">
+            Continue to 9:16 / 16:9 Export →
+          </button>
+        </section>
+
+        <!-- STEP 5: EXPORT & DOWNLOAD -->
+        <section id="step-export" class="step-panel">
+          <div class="news-card">
+            <h3>Broadcast Format (9:16 &amp; 16:9)</h3>
+            <div id="aspectRatioChips" class="chip-grid">
+              <button class="studio-chip active" data-ratio="16:9" type="button">16:9 Broadcast (1280×720)</button>
+              <button class="studio-chip" data-ratio="9:16" type="button">9:16 Vertical (720×1280)</button>
+            </div>
+            <div class="toggle-row label-gap">
+              <div>
+                <strong>Fill Frame (Smart Center Crop)</strong>
+                <p class="muted small">Off preserves full video with studio bars</p>
+              </div>
+              <input id="cropFillToggle" type="checkbox" checked />
+            </div>
+          </div>
+
+          <div class="news-card">
+            <div class="card-header">
+              <div>
+                <h3>Live Broadcast Monitor</h3>
+                <p id="monitorSubtext" class="muted small">Real-time canvas preview with Hindi subtitles &amp; chyron</p>
+              </div>
+            </div>
+            <div id="monitorFrame" class="monitor-frame ratio-16-9">
+              <canvas id="broadcastCanvas" width="1280" height="720"></canvas>
+            </div>
+            <div class="btn-row label-gap">
+              <button id="playMonitorBtn" class="btn-outline" type="button">▶ Play / Pause Preview</button>
+              <span id="monitorTimecode" class="mono gold-text small">00:00 / 00:00</span>
+            </div>
+          </div>
+
+          <div class="news-card">
+            <h3>Export &amp; Download Video</h3>
+            <p class="muted small">Uses browser WebCodecs / MediaRecorder + Web Audio mixing</p>
+            <button id="exportVideoBtn" class="btn-gold full-width label-gap" type="button">
+              🎬 Render &amp; Export Broadcast Video
+            </button>
+
+            <div id="exportProgressBox" class="progress-box hidden">
+              <div class="progress-head">
+                <span id="exportProgressLabel">Encoding video frames…</span>
+                <span id="exportProgressPct" class="mono gold-text">0%</span>
+              </div>
+              <div class="progress-track">
+                <div id="exportProgressFill" class="progress-fill" style="width: 0%"></div>
+              </div>
+              <button id="cancelExportBtn" class="btn-outline full-width label-gap" type="button">Cancel Export</button>
+            </div>
+
+            <div id="exportResultBox" class="export-result hidden">
+              <p class="ready-pill">● Broadcast Video Ready</p>
+              <video id="exportedPreviewPlayer" class="exported-player" controls playsinline></video>
+              <div class="btn-row label-gap">
+                <a id="downloadVideoLink" class="btn-gold file-label" download="AlZoria_Broadcast.mp4">
+                  ⬇ Download Video
+                </a>
+                <button id="shareVideoBtn" class="btn-outline" type="button">↗ Share</button>
+              </div>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <!-- Mobile Bottom Navigation -->
+    <nav class="bottom-nav" aria-label="Mobile Navigation">
+      <button class="nav-btn active" data-step="ingest" type="button">Upload</button>
+      <button class="nav-btn" data-step="script" type="button">Hindi AI</button>
+      <button class="nav-btn" data-step="media" type="button">Captions</button>
+      <button class="nav-btn" data-step="music" type="button">Music</button>
+      <button class="nav-btn" data-step="export" type="button">Export</button>
+    </nav>
+  </div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

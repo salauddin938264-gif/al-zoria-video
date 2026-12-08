@@ -1,0 +1,8 @@
+name = "al-zoria-gemini-proxy"
+main = "worker.js"
+compatibility_date = "2025-05-01"
+
+[vars]
+# Optional: restrict to your GitHub Pages URL after deployment, e.g. "https://yourusername.github.io"
+ALLOWED_ORIGIN = "*"
+GEMINI_MODEL = "gemini-2.5-flash"
