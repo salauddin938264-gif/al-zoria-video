@@ -480,7 +480,6 @@ async function handleSelectedSourceVideo(file) {
     const primaryVideoEl = document.createElement("video");
     primaryVideoEl.src = objectUrl;
     primaryVideoEl.playsInline = true;
-    primaryVideoEl.muted = true;
     primaryVideoEl.preload = "auto";
 
     state.timelineAssets = [
@@ -938,7 +937,6 @@ function initMediaAndSubtitleHandlers() {
       const url = URL.createObjectURL(file);
       const videoEl = document.createElement("video");
       videoEl.playsInline = true;
-      videoEl.muted = true;
       videoEl.preload = "auto";
       try {
         const meta = await loadVideoMetadata(videoEl, url);
@@ -1398,49 +1396,6 @@ function renderMonitorFrameAt(elapsedSec) {
   drawBroadcastFrame(ctx, el.broadcastCanvas.width, el.broadcastCanvas.height, elapsedSec);
 }
 
-// Mobile Chrome may block audible playback when play() is called from requestAnimationFrame.
-// The compositor records video frames on a canvas, so keep source clips muted while rendering.
-async function playTimelineVideo(asset, localTimeSec) {
-  if (!asset || asset.type !== "video" || !asset.videoEl) return;
-  const video = asset.videoEl;
-  // Android Chrome requires inline, muted playback for reliable in-app preview.
-  video.muted = true;
-  video.defaultMuted = true;
-  video.playsInline = true;
-  video.setAttribute("playsinline", "");
-  video.setAttribute("webkit-playsinline", "");
-  video.preload = "auto";
-
-  if (video.readyState < 2) {
-    await new Promise((resolve, reject) => {
-      const onReady = () => { cleanup(); resolve(); };
-      const onError = () => { cleanup(); reject(new Error("Android Chrome video decoder could not load this file. Try an H.264 MP4 video.")); };
-      const timer = setTimeout(() => { cleanup(); reject(new Error("Video is taking too long to load. Try a smaller H.264 MP4 file.")); }, 10000);
-      const cleanup = () => {
-        clearTimeout(timer);
-        video.removeEventListener("loadeddata", onReady);
-        video.removeEventListener("canplay", onReady);
-        video.removeEventListener("error", onError);
-      };
-      video.addEventListener("loadeddata", onReady, { once: true });
-      video.addEventListener("canplay", onReady, { once: true });
-      video.addEventListener("error", onError, { once: true });
-      if (video.networkState === 0 && video.src) video.load();
-    });
-  }
-
-  const target = Math.max(0, Math.min(Number(localTimeSec) || 0, Math.max(0, asset.durationSec - 0.1)));
-  if (Math.abs((video.currentTime || 0) - target) > 0.35) {
-    await new Promise((resolve) => {
-      const timer = setTimeout(resolve, 1200);
-      const done = () => { clearTimeout(timer); video.removeEventListener("seeked", done); resolve(); };
-      video.addEventListener("seeked", done, { once: true });
-      try { video.currentTime = target; } catch { done(); }
-    });
-  }
-  await video.play();
-}
-
 function stopMonitorPreview() {
   state.previewPlaying = false;
   if (state.previewRafId) {
@@ -1493,10 +1448,9 @@ function toggleMonitorPreview() {
       });
       currentPlayingAssetId = slot.asset.id;
       if (slot.asset.type === "video" && slot.asset.videoEl) {
-        playTimelineVideo(slot.asset, slot.localTimeSec).catch((err) => {
-          showToast(`Video preview could not start: ${err.message || "browser playback blocked"}`);
-          stopMonitorPreview();
-        });
+        slot.asset.videoEl.muted = state.muteOriginalAudio;
+        slot.asset.videoEl.currentTime = Math.min(slot.localTimeSec, slot.asset.durationSec - 0.1);
+        slot.asset.videoEl.play().catch(() => {});
       }
     }
 
@@ -1525,14 +1479,9 @@ async function exportBroadcastVideo() {
     return;
   }
 
-  if (!el.broadcastCanvas.captureStream || typeof MediaStream === "undefined") {
-    showToast("This browser cannot capture the studio canvas. Please open the app in updated Chrome.");
-    return;
-  }
-
   const chosen = pickSupportedRecorderMime();
   if (!chosen) {
-    showToast("Video export is not supported by this browser. Open this app in the latest Google Chrome and try again.");
+    showToast("MediaRecorder is not supported on this browser.");
     return;
   }
 
@@ -1599,7 +1548,6 @@ async function exportBroadcastVideo() {
 
     // Play timeline in real time into canvas
     let activeAssetId = null;
-    let playbackError = null;
     const startMs = performance.now();
 
     await new Promise((resolveRender) => {
@@ -1622,10 +1570,9 @@ async function exportBroadcastVideo() {
           });
           activeAssetId = slot.asset.id;
           if (slot.asset.type === "video" && slot.asset.videoEl) {
-            playTimelineVideo(slot.asset, slot.localTimeSec).catch((err) => {
-              playbackError = new Error(`Source video playback failed: ${err.message || "browser playback blocked"}`);
-              resolveRender();
-            });
+            slot.asset.videoEl.muted = state.muteOriginalAudio;
+            slot.asset.videoEl.currentTime = Math.min(slot.localTimeSec, slot.asset.durationSec - 0.1);
+            slot.asset.videoEl.play().catch(() => {});
           }
         }
 
@@ -1639,8 +1586,6 @@ async function exportBroadcastVideo() {
       };
       requestAnimationFrame(stepFrame);
     });
-
-    if (playbackError) throw playbackError;
 
     state.timelineAssets.forEach((a) => {
       if (a.type === "video" && a.videoEl) a.videoEl.pause();
@@ -1660,11 +1605,7 @@ async function exportBroadcastVideo() {
     el.exportProgressPct.textContent = "100%";
     el.exportProgressFill.style.width = "100%";
 
-    const actualMime = mediaRecorder.mimeType || chosen.mime || `video/${chosen.ext}`;
-    const blob = new Blob(chunks, { type: actualMime });
-    if (!blob.size) {
-      throw new Error("The browser created an empty video file. Try a shorter MP4/WebM source and export again.");
-    }
+    const blob = new Blob(chunks, { type: chosen.mime || `video/${chosen.ext}` });
     if (state.exportedUrl) URL.revokeObjectURL(state.exportedUrl);
     state.exportedBlob = blob;
     state.exportedUrl = URL.createObjectURL(blob);
