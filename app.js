@@ -156,10 +156,13 @@ const el = {
   exportProgressPct: document.getElementById("exportProgressPct"),
   exportProgressFill: document.getElementById("exportProgressFill"),
   cancelExportBtn: document.getElementById("cancelExportBtn"),
+  exportErrorBox: document.getElementById("exportErrorBox"),
   exportResultBox: document.getElementById("exportResultBox"),
+  exportReadyLabel: document.getElementById("exportReadyLabel"),
   exportedPreviewPlayer: document.getElementById("exportedPreviewPlayer"),
   downloadVideoLink: document.getElementById("downloadVideoLink"),
   shareVideoBtn: document.getElementById("shareVideoBtn"),
+  videoStage: document.getElementById("videoStage"),
 };
 
 // ---------------- UTILITIES ----------------
@@ -440,6 +443,12 @@ async function handleSelectedSourceVideo(file) {
     updateUploadProgress(100, "Video ready for AI analysis", `${file.name} • ${sizeText}`);
 
     const format = getExtensionBadge(file);
+    let fallbackImageEl = null;
+    if (keyframes[0]?.dataUrl) {
+      fallbackImageEl = new Image();
+      fallbackImageEl.src = keyframes[0].dataUrl;
+    }
+
     state.sourceVideo = {
       file,
       url: objectUrl,
@@ -450,6 +459,7 @@ async function handleSelectedSourceVideo(file) {
       height: meta.height,
       format,
       keyframes,
+      fallbackImageEl,
     };
 
     // Show card UI
@@ -475,12 +485,15 @@ async function handleSelectedSourceVideo(file) {
       el.keyframesStrip.appendChild(img);
     });
 
-    // Replace primary video asset in timeline
+    // Replace primary video asset in timeline and stage in DOM so Android Chrome keeps hardware decoder active
+    state.timelineAssets.forEach((a) => {
+      if (a.isPrimary && a.videoEl?.parentNode) {
+        a.videoEl.pause();
+        a.videoEl.parentNode.removeChild(a.videoEl);
+      }
+    });
     const otherAssets = state.timelineAssets.filter((a) => !a.isPrimary);
-    const primaryVideoEl = document.createElement("video");
-    primaryVideoEl.src = objectUrl;
-    primaryVideoEl.playsInline = true;
-    primaryVideoEl.preload = "auto";
+    const primaryVideoEl = await createStagedVideoElement(objectUrl);
 
     state.timelineAssets = [
       {
@@ -496,6 +509,9 @@ async function handleSelectedSourceVideo(file) {
       ...otherAssets,
     ];
     renderTimelineAssets();
+    if (state.activeStep === "export") {
+      renderMonitorFrameAt(0);
+    }
 
     el.analyzeVideoBtn.disabled = false;
     setTimeout(() => {
@@ -867,6 +883,10 @@ function renderTimelineAssets() {
       renderTimelineAssets();
     });
     card.querySelector('[data-action="remove"]')?.addEventListener("click", () => {
+      if (!asset.isPrimary && asset.videoEl?.parentNode) {
+        asset.videoEl.pause();
+        asset.videoEl.parentNode.removeChild(asset.videoEl);
+      }
       if (!asset.isPrimary && asset.url) URL.revokeObjectURL(asset.url);
       state.timelineAssets = state.timelineAssets.filter((a) => a.id !== asset.id);
       renderTimelineAssets();
@@ -935,17 +955,15 @@ function initMediaAndSubtitleHandlers() {
     for (const file of files) {
       if (!isSupportedVideoFile(file)) continue;
       const url = URL.createObjectURL(file);
-      const videoEl = document.createElement("video");
-      videoEl.playsInline = true;
-      videoEl.preload = "auto";
       try {
-        const meta = await loadVideoMetadata(videoEl, url);
+        const videoEl = await createStagedVideoElement(url);
+        const durationSec = Number.isFinite(videoEl.duration) && videoEl.duration > 0 ? videoEl.duration : 5;
         state.timelineAssets.push({
           id: uid(),
           type: "video",
           name: file.name,
           url,
-          durationSec: Math.max(1, meta.durationSec || 5),
+          durationSec: Math.max(1, durationSec),
           isPrimary: false,
           licensedConfirmed: true,
           videoEl,
@@ -1276,6 +1294,16 @@ function drawBroadcastFrame(ctx, w, h, elapsedSec) {
         h,
         state.cropFill
       );
+    } else if (asset.isPrimary && state.sourceVideo?.fallbackImageEl?.complete) {
+      drawMediaFitOrFill(
+        ctx,
+        state.sourceVideo.fallbackImageEl,
+        state.sourceVideo.fallbackImageEl.naturalWidth,
+        state.sourceVideo.fallbackImageEl.naturalHeight,
+        w,
+        h,
+        state.cropFill
+      );
     }
   } else {
     ctx.fillStyle = "rgba(212, 175, 55, 0.85)";
@@ -1396,6 +1424,68 @@ function renderMonitorFrameAt(elapsedSec) {
   drawBroadcastFrame(ctx, el.broadcastCanvas.width, el.broadcastCanvas.height, elapsedSec);
 }
 
+function createStagedVideoElement(objectUrl) {
+  return new Promise((resolve, reject) => {
+    const v = document.createElement("video");
+    v.setAttribute("playsinline", "");
+    v.setAttribute("webkit-playsinline", "");
+    v.playsInline = true;
+    v.muted = true;
+    v.preload = "auto";
+    v.crossOrigin = "anonymous";
+    if (el.videoStage) {
+      el.videoStage.appendChild(v);
+    }
+
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      v.removeEventListener("loadeddata", onLoadedData);
+      v.removeEventListener("canplay", onLoadedData);
+      v.removeEventListener("error", onError);
+      clearTimeout(timer);
+      resolve(v);
+    };
+    const onLoadedData = () => {
+      try {
+        if (v.currentTime < 0.02) v.currentTime = 0.05;
+      } catch {}
+      setTimeout(finish, 120);
+    };
+    const onError = () => {
+      if (settled) return;
+      settled = true;
+      v.removeEventListener("loadeddata", onLoadedData);
+      v.removeEventListener("canplay", onLoadedData);
+      v.removeEventListener("error", onError);
+      clearTimeout(timer);
+      if (v.parentNode) v.parentNode.removeChild(v);
+      reject(new Error("Could not decode video for playback."));
+    };
+    const timer = setTimeout(finish, 3000);
+
+    v.addEventListener("loadeddata", onLoadedData);
+    v.addEventListener("canplay", onLoadedData);
+    v.addEventListener("error", onError);
+    v.src = objectUrl;
+    v.load();
+  });
+}
+
+function safePlayVideo(videoEl, wantMuted) {
+  videoEl.muted = wantMuted;
+  const p = videoEl.play();
+  if (p && typeof p.catch === "function") {
+    return p.catch(() => {
+      // Android Chrome autoplay policy fallback: retry muted so video frames play cleanly
+      videoEl.muted = true;
+      return videoEl.play().catch(() => {});
+    });
+  }
+  return Promise.resolve();
+}
+
 function stopMonitorPreview() {
   state.previewPlaying = false;
   if (state.previewRafId) {
@@ -1407,6 +1497,7 @@ function stopMonitorPreview() {
       a.videoEl.pause();
     }
   });
+  stopMusicPreview();
   el.playMonitorBtn.textContent = "▶ Play / Pause Preview";
 }
 
@@ -1423,10 +1514,25 @@ function toggleMonitorPreview() {
   state.previewPlaying = true;
   el.playMonitorBtn.textContent = "⏸ Pause Preview";
   const total = getTotalTimelineDuration();
-  if (state.previewElapsedSec >= total) state.previewElapsedSec = 0;
+  if (state.previewElapsedSec >= total - 0.05) state.previewElapsedSec = 0;
   state.previewStartTimeMs = performance.now() - state.previewElapsedSec * 1000;
 
+  // Synchronously unlock & start current video clip inside user gesture (required by Android Chrome)
   let currentPlayingAssetId = null;
+  const initialSlot = findTimelineAssetAt(state.previewElapsedSec);
+  if (initialSlot && initialSlot.asset.type === "video" && initialSlot.asset.videoEl) {
+    currentPlayingAssetId = initialSlot.asset.id;
+    const v = initialSlot.asset.videoEl;
+    try {
+      v.currentTime = Math.min(initialSlot.localTimeSec, Math.max(0.05, initialSlot.asset.durationSec - 0.1));
+    } catch {}
+    safePlayVideo(v, state.muteOriginalAudio);
+  }
+
+  // Start selected background music bed during preview
+  if (state.musicPreset !== "NONE") {
+    toggleMusicPreview(state.musicPreset).catch(() => {});
+  }
 
   const tick = (now) => {
     if (!state.previewPlaying) return;
@@ -1448,9 +1554,10 @@ function toggleMonitorPreview() {
       });
       currentPlayingAssetId = slot.asset.id;
       if (slot.asset.type === "video" && slot.asset.videoEl) {
-        slot.asset.videoEl.muted = state.muteOriginalAudio;
-        slot.asset.videoEl.currentTime = Math.min(slot.localTimeSec, slot.asset.durationSec - 0.1);
-        slot.asset.videoEl.play().catch(() => {});
+        try {
+          slot.asset.videoEl.currentTime = Math.min(slot.localTimeSec, Math.max(0.05, slot.asset.durationSec - 0.1));
+        } catch {}
+        safePlayVideo(slot.asset.videoEl, state.muteOriginalAudio);
       }
     }
 
@@ -1460,58 +1567,74 @@ function toggleMonitorPreview() {
   state.previewRafId = requestAnimationFrame(tick);
 }
 
-function pickSupportedRecorderMime() {
-  const candidates = [
+function getRecorderCandidates(preferWebmOnly = false) {
+  const webmList = [
+    { mime: "video/webm;codecs=vp8,opus", ext: "webm" },
+    { mime: "video/webm;codecs=vp9,opus", ext: "webm" },
+    { mime: "video/webm", ext: "webm" },
+    { mime: "", ext: "webm" },
+  ];
+  const mp4List = [
     { mime: "video/mp4;codecs=avc1.42E01E,mp4a.40.2", ext: "mp4" },
     { mime: "video/mp4", ext: "mp4" },
-    { mime: "video/webm;codecs=vp9,opus", ext: "webm" },
-    { mime: "video/webm;codecs=vp8,opus", ext: "webm" },
-    { mime: "video/webm", ext: "webm" },
   ];
-  if (typeof MediaRecorder === "undefined") return null;
-  return candidates.find((c) => MediaRecorder.isTypeSupported(c.mime)) || { mime: "", ext: "webm" };
+  if (preferWebmOnly) return webmList;
+  return [...mp4List, ...webmList];
 }
 
-async function exportBroadcastVideo() {
-  if (state.exporting) return;
-  if (!state.timelineAssets.length) {
-    showToast("Upload a video before exporting.");
-    return;
+function startWorkingMediaRecorder(stream, preferWebmOnly = false) {
+  if (typeof MediaRecorder === "undefined") {
+    throw new Error("MediaRecorder is not supported on this browser.");
   }
 
-  const chosen = pickSupportedRecorderMime();
-  if (!chosen) {
-    showToast("MediaRecorder is not supported on this browser.");
-    return;
+  const candidates = getRecorderCandidates(preferWebmOnly).filter(
+    (c) => !c.mime || MediaRecorder.isTypeSupported(c.mime)
+  );
+
+  let lastError = null;
+  for (const candidate of candidates) {
+    try {
+      const options = candidate.mime
+        ? { mimeType: candidate.mime, videoBitsPerSecond: 3_500_000 }
+        : { videoBitsPerSecond: 3_500_000 };
+      const recorder = new MediaRecorder(stream, options);
+      const chunks = [];
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) chunks.push(ev.data);
+      };
+      recorder.start(250);
+      return { recorder, chunks, chosen: candidate };
+    } catch (err) {
+      lastError = err;
+    }
   }
+  throw lastError || new Error("No compatible video recorder codec available on this device.");
+}
 
-  stopMonitorPreview();
-  stopMusicPreview();
-  state.exporting = true;
-  state.exportAbortRequested = false;
-  el.exportVideoBtn.disabled = true;
-  el.exportProgressBox.classList.remove("hidden");
-  el.exportResultBox.classList.add("hidden");
-  setLiveBadge(true, "EXPORTING");
-
-  const webCodecsAvailable = typeof VideoEncoder !== "undefined";
-  el.exportProgressLabel.textContent = webCodecsAvailable
-    ? `Encoding ${chosen.ext.toUpperCase()} broadcast (WebCodecs + MediaRecorder)…`
-    : `Encoding ${chosen.ext.toUpperCase()} broadcast (MediaRecorder)…`;
-
+async function runSingleExportPass(preferWebmOnly = false) {
   let audioCtx = null;
   let stopMusicFn = null;
-  let mediaRecorder = null;
+  let keepAliveOsc = null;
+  let keepAliveGain = null;
+  let heartbeatId = null;
 
   try {
     updateMonitorCanvasDimensions();
     const totalSec = getTotalTimelineDuration();
     const canvasStream = el.broadcastCanvas.captureStream(30);
+    const canvasVideoTrack = canvasStream.getVideoTracks()[0];
 
-    // Build mixed audio track via Web Audio API
+    // Build mixed audio track via Web Audio API with silent keep-alive oscillator so MediaRecorder never stalls
     audioCtx = new (window.AudioContext || window.webkitAudioContext)();
     await audioCtx.resume();
     const dest = audioCtx.createMediaStreamDestination();
+
+    keepAliveOsc = audioCtx.createOscillator();
+    keepAliveGain = audioCtx.createGain();
+    keepAliveGain.gain.value = 0.00001;
+    keepAliveOsc.connect(keepAliveGain);
+    keepAliveGain.connect(dest);
+    keepAliveOsc.start();
 
     let customBuffer = null;
     if (state.musicPreset === "CUSTOM" && state.customMusic?.file) {
@@ -1526,34 +1649,62 @@ async function exportBroadcastVideo() {
       customBuffer
     );
 
+    // Optional original video audio mix when unmuted
+    let origAudioSrc = null;
+    if (!state.muteOriginalAudio && state.sourceVideo?.file) {
+      try {
+        const videoBytes = await state.sourceVideo.file.arrayBuffer();
+        const decodedAudio = await audioCtx.decodeAudioData(videoBytes.slice(0));
+        origAudioSrc = audioCtx.createBufferSource();
+        origAudioSrc.buffer = decodedAudio;
+        const origGain = audioCtx.createGain();
+        origGain.gain.value = 0.85;
+        origAudioSrc.connect(origGain);
+        origGain.connect(dest);
+        origAudioSrc.start(0);
+      } catch {
+        // Ignore if file has no audio track or audio codec cannot be decoded via WebAudio
+      }
+    }
+
     const combinedStream = new MediaStream([
       ...canvasStream.getVideoTracks(),
       ...dest.stream.getAudioTracks(),
     ]);
 
-    const chunks = [];
-    mediaRecorder = chosen.mime
-      ? new MediaRecorder(combinedStream, { mimeType: chosen.mime, videoBitsPerSecond: 4_500_000 })
-      : new MediaRecorder(combinedStream);
+    // Prime initial video frame before starting recorder
+    const firstSlot = findTimelineAssetAt(0);
+    if (firstSlot?.asset?.type === "video" && firstSlot.asset.videoEl) {
+      try {
+        firstSlot.asset.videoEl.currentTime = 0.05;
+      } catch {}
+    }
+    renderMonitorFrameAt(0);
 
-    mediaRecorder.ondataavailable = (ev) => {
-      if (ev.data && ev.data.size > 0) chunks.push(ev.data);
-    };
+    const { recorder, chunks, chosen } = startWorkingMediaRecorder(combinedStream, preferWebmOnly);
+    el.exportProgressLabel.textContent = `Recording ${chosen.ext.toUpperCase()} broadcast…`;
 
     const stoppedPromise = new Promise((resolve) => {
-      mediaRecorder.onstop = resolve;
+      recorder.onstop = resolve;
+      recorder.onerror = () => resolve();
     });
 
-    mediaRecorder.start(250);
-
-    // Play timeline in real time into canvas
     let activeAssetId = null;
     const startMs = performance.now();
 
     await new Promise((resolveRender) => {
-      const stepFrame = () => {
+      let finished = false;
+      const done = () => {
+        if (finished) return;
+        finished = true;
+        if (heartbeatId) clearInterval(heartbeatId);
+        resolveRender();
+      };
+
+      const renderTick = () => {
+        if (finished) return;
         if (state.exportAbortRequested) {
-          resolveRender();
+          done();
           return;
         }
         const elapsed = (performance.now() - startMs) / 1000;
@@ -1570,31 +1721,129 @@ async function exportBroadcastVideo() {
           });
           activeAssetId = slot.asset.id;
           if (slot.asset.type === "video" && slot.asset.videoEl) {
-            slot.asset.videoEl.muted = state.muteOriginalAudio;
-            slot.asset.videoEl.currentTime = Math.min(slot.localTimeSec, slot.asset.durationSec - 0.1);
-            slot.asset.videoEl.play().catch(() => {});
+            try {
+              slot.asset.videoEl.currentTime = Math.min(slot.localTimeSec, Math.max(0.05, slot.asset.durationSec - 0.1));
+            } catch {}
+            safePlayVideo(slot.asset.videoEl, true);
           }
         }
 
         renderMonitorFrameAt(elapsed);
+        if (canvasVideoTrack && typeof canvasVideoTrack.requestFrame === "function") {
+          canvasVideoTrack.requestFrame();
+        }
 
         if (elapsed >= totalSec) {
-          resolveRender();
+          done();
           return;
         }
-        requestAnimationFrame(stepFrame);
+        requestAnimationFrame(renderTick);
       };
-      requestAnimationFrame(stepFrame);
+
+      // Safety 30fps interval so mobile Chrome power throttling cannot pause frame pumping
+      heartbeatId = setInterval(() => {
+        if (finished || state.exportAbortRequested) return;
+        const elapsed = (performance.now() - startMs) / 1000;
+        renderMonitorFrameAt(elapsed);
+        if (canvasVideoTrack && typeof canvasVideoTrack.requestFrame === "function") {
+          canvasVideoTrack.requestFrame();
+        }
+        if (elapsed >= totalSec) {
+          done();
+        }
+      }, 33);
+
+      requestAnimationFrame(renderTick);
     });
 
     state.timelineAssets.forEach((a) => {
       if (a.type === "video" && a.videoEl) a.videoEl.pause();
     });
 
-    if (mediaRecorder.state !== "inactive") {
-      mediaRecorder.stop();
+    if (recorder.state !== "inactive") {
+      recorder.stop();
     }
     await stoppedPromise;
+
+    if (origAudioSrc) {
+      try {
+        origAudioSrc.stop();
+      } catch {}
+    }
+
+    const blob = new Blob(chunks, { type: chosen.mime || `video/${chosen.ext}` });
+    return { blob, chosen };
+  } finally {
+    if (heartbeatId) clearInterval(heartbeatId);
+    if (stopMusicFn) stopMusicFn();
+    if (keepAliveOsc) {
+      try {
+        keepAliveOsc.stop();
+      } catch {}
+    }
+    if (audioCtx) audioCtx.close().catch(() => {});
+  }
+}
+
+async function exportBroadcastVideo() {
+  if (state.exporting) return;
+  el.exportErrorBox.classList.add("hidden");
+
+  if (!state.timelineAssets.length) {
+    el.exportErrorBox.textContent = "Please upload a video in Step 1 before exporting.";
+    el.exportErrorBox.classList.remove("hidden");
+    showToast("Upload a video before exporting.");
+    return;
+  }
+
+  if (typeof MediaRecorder === "undefined") {
+    el.exportErrorBox.textContent = "Video recording (MediaRecorder) is not supported in this browser. Please open in Chrome on Android.";
+    el.exportErrorBox.classList.remove("hidden");
+    return;
+  }
+
+  stopMonitorPreview();
+  stopMusicPreview();
+
+  // Synchronously unlock all timeline video decoders inside the user tap gesture for Android Chrome
+  const unlockPromises = [];
+  for (const asset of state.timelineAssets) {
+    if (asset.type === "video" && asset.videoEl) {
+      asset.videoEl.muted = true;
+      const p = asset.videoEl.play();
+      if (p && typeof p.then === "function") {
+        unlockPromises.push(
+          p
+            .then(() => {
+              asset.videoEl.pause();
+            })
+            .catch(() => {})
+        );
+      }
+    }
+  }
+  await Promise.all(unlockPromises);
+
+  state.exporting = true;
+  state.exportAbortRequested = false;
+  el.exportVideoBtn.disabled = true;
+  el.exportProgressBox.classList.remove("hidden");
+  el.exportResultBox.classList.add("hidden");
+  el.exportProgressPct.textContent = "0%";
+  el.exportProgressFill.style.width = "0%";
+  el.exportProgressBox.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  setLiveBadge(true, "EXPORTING");
+
+  try {
+    let result = await runSingleExportPass(false);
+
+    // Some Android phones report video/mp4 support but produce an empty file; auto-retry with WebM
+    if (!state.exportAbortRequested && (!result.blob || result.blob.size < 512) && result.chosen.ext === "mp4") {
+      el.exportProgressLabel.textContent = "Retrying with Chrome WebM encoder…";
+      el.exportProgressPct.textContent = "0%";
+      el.exportProgressFill.style.width = "0%";
+      result = await runSingleExportPass(true);
+    }
 
     if (state.exportAbortRequested) {
       el.exportProgressBox.classList.add("hidden");
@@ -1602,25 +1851,31 @@ async function exportBroadcastVideo() {
       return;
     }
 
+    if (!result.blob || result.blob.size < 512) {
+      throw new Error("Encoded video output was empty on this device. Try opening in standard Android Chrome.");
+    }
+
     el.exportProgressPct.textContent = "100%";
     el.exportProgressFill.style.width = "100%";
 
-    const blob = new Blob(chunks, { type: chosen.mime || `video/${chosen.ext}` });
     if (state.exportedUrl) URL.revokeObjectURL(state.exportedUrl);
-    state.exportedBlob = blob;
-    state.exportedUrl = URL.createObjectURL(blob);
+    state.exportedBlob = result.blob;
+    state.exportedUrl = URL.createObjectURL(result.blob);
 
-    const filename = `AlZoria_Broadcast_${Date.now()}.${chosen.ext}`;
+    const filename = `AlZoria_Broadcast_${Date.now()}.${result.chosen.ext}`;
     el.exportedPreviewPlayer.src = state.exportedUrl;
     el.downloadVideoLink.href = state.exportedUrl;
     el.downloadVideoLink.download = filename;
+    el.exportReadyLabel.textContent = `● Broadcast Video Ready (${result.chosen.ext.toUpperCase()} • ${formatBytes(result.blob.size)})`;
     el.exportResultBox.classList.remove("hidden");
-    showToast(`Broadcast exported as ${chosen.ext.toUpperCase()}. Tap Download Video to save.`);
+    el.exportResultBox.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    showToast(`Exported ${result.chosen.ext.toUpperCase()} ready! Tap Download Video.`);
   } catch (err) {
+    el.exportProgressBox.classList.add("hidden");
+    el.exportErrorBox.textContent = `Export failed: ${err.message}`;
+    el.exportErrorBox.classList.remove("hidden");
     showToast(`Export error: ${err.message}`);
   } finally {
-    if (stopMusicFn) stopMusicFn();
-    if (audioCtx) audioCtx.close().catch(() => {});
     state.exporting = false;
     el.exportVideoBtn.disabled = false;
     setLiveBadge(false, "STUDIO");
@@ -1647,6 +1902,15 @@ function initExportHandlers() {
   el.exportVideoBtn.addEventListener("click", exportBroadcastVideo);
   el.cancelExportBtn.addEventListener("click", () => {
     state.exportAbortRequested = true;
+  });
+
+  el.downloadVideoLink.addEventListener("click", (e) => {
+    if (!state.exportedUrl || !state.exportedBlob) {
+      e.preventDefault();
+      showToast("Export the broadcast video first.");
+      return;
+    }
+    showToast("Downloading video to your phone Downloads folder…");
   });
 
   el.shareVideoBtn.addEventListener("click", async () => {

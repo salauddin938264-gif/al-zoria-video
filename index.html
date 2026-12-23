@@ -367,6 +367,8 @@
               🎬 Render &amp; Export Broadcast Video
             </button>
 
+            <div id="exportErrorBox" class="error-box hidden"></div>
+
             <div id="exportProgressBox" class="progress-box hidden">
               <div class="progress-head">
                 <span id="exportProgressLabel">Encoding video frames…</span>
@@ -379,7 +381,7 @@
             </div>
 
             <div id="exportResultBox" class="export-result hidden">
-              <p class="ready-pill">● Broadcast Video Ready</p>
+              <p id="exportReadyLabel" class="ready-pill">● Broadcast Video Ready</p>
               <video id="exportedPreviewPlayer" class="exported-player" controls playsinline></video>
               <div class="btn-row label-gap">
                 <a id="downloadVideoLink" class="btn-gold file-label" download="AlZoria_Broadcast.mp4">
@@ -402,6 +404,9 @@
       <button class="nav-btn" data-step="export" type="button">Export</button>
     </nav>
   </div>
+
+  <!-- Hidden DOM stage keeps mobile Chrome video decoders active for Canvas compositing -->
+  <div id="videoStage" class="video-stage" aria-hidden="true"></div>
 
   <script type="module" src="./app.js"></script>
 </body>
