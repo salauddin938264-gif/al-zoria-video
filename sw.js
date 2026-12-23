@@ -1,4 +1,4 @@
-const CACHE_NAME = "al-zoria-studio-v2";
+const CACHE_NAME = "al-zoria-studio-v4";
 const APP_SHELL = [
   "./",
   "./index.html",
