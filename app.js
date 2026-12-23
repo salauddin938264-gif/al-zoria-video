@@ -148,6 +148,7 @@ const el = {
   monitorFrame: document.getElementById("monitorFrame"),
   monitorSubtext: document.getElementById("monitorSubtext"),
   broadcastCanvas: document.getElementById("broadcastCanvas"),
+  cropFillToggle: document.getElementById("cropFillToggle"),
   playMonitorBtn: document.getElementById("playMonitorBtn"),
   monitorTimecode: document.getElementById("monitorTimecode"),
   exportVideoBtn: document.getElementById("exportVideoBtn"),
